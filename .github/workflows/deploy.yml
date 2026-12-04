@@ -56,14 +56,25 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      packages: read
 
     steps:
-      - name: Deploy to server
-        uses: appleboy/ssh-action@master
-        with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_KEY }}
-          script: |
-            cd ~/docker/github-actions-dashboard
-            ./deploy.sh
+      # The deploy key is restricted on the server (authorized_keys with
+      # command="cd ~/docker/<app> && ./deploy.sh",no-pty,…): a command line sent with it
+      # is ignored, so this job's token (GITHUB_TOKEN, packages: read, valid until the job
+      # ends) goes on stdin. deploy.sh logs in with it from a throwaway Docker config
+      # (rdmpr-infra: apps/_infra/rdmpr-four/ghcr-job-login.sh); the login stored on the
+      # server, shared by every app, is never touched.
+      - name: SSH deploy (the forced-command key runs deploy.sh on the server)
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_KEY }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          printf '%s\n' "$GHCR_TOKEN" | ssh -i ~/.ssh/deploy_key -o BatchMode=yes "$SSH_USER@$SSH_HOST" deploy
